@@ -232,7 +232,7 @@ def collect(manager=None, quick: bool = False) -> Snapshot:
             try:
                 from . import dns_health
                 url = (f"http://{sing_box_config.HEALTH_PROXY_HOST}:"
-                       f"{sing_box_config.HEALTH_PROXY_PORT}")
+                       f"{sing_box_config.ports.health}")
                 t0 = time.monotonic()
                 ok = dns_health.singbox_outbound_probe(url, timeout=5.0)
                 snap.proxy_latency = ProbeResult(

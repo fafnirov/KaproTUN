@@ -268,13 +268,13 @@ def _check_connect(folder: Path):
             return FAIL, f"connect failed: {' '.join(str(e).split())[:400]}", data
         try:
             listener = (f"http://{sing_box_config.PROXY_LISTEN_HOST}:"
-                        f"{sing_box_config.PROXY_LISTEN_PORT}")
+                        f"{sing_box_config.ports.proxy}")
             data["traffic_through_listener"] = dns_health.http_probe(
                 listener, timeout=10, urls=("https://www.gstatic.com/generate_204",))
             data["probe_error"] = dns_health.last_http_error()
             data["system_proxy_applied"] = bool(manager.system_proxy_applied)
             data["system_proxy_points_at_us"] = system_proxy.mac_proxy_points_at(
-                sing_box_config.PROXY_LISTEN_HOST, sing_box_config.PROXY_LISTEN_PORT)
+                sing_box_config.PROXY_LISTEN_HOST, sing_box_config.ports.proxy)
         finally:
             manager.disconnect()
         after = system_proxy.get_state()
@@ -284,7 +284,7 @@ def _check_connect(folder: Path):
             data["proxy_before"], data["proxy_after"] = before, after
         data["refusal"] = system_proxy.last_refusal()
         data["still_points_at_us"] = system_proxy.mac_proxy_points_at(
-            sing_box_config.PROXY_LISTEN_HOST, sing_box_config.PROXY_LISTEN_PORT)
+            sing_box_config.PROXY_LISTEN_HOST, sing_box_config.ports.proxy)
         data["services"] = sorted((before.get("services") or {}))
         data["log"] = log[-12:]
     finally:

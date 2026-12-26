@@ -428,7 +428,11 @@ class MainWindow(QMainWindow):
         # name → latency in ms, or None (unreachable), or -1 (UDP-only).
         self._tray_pings: dict[str, Optional[int]] = {}
         self._pings_measured_at = 0
-        self._favorite_keys = list(storage.load_settings().get("favorite_servers", []) or [])[:3]
+        from ..core.desktop_experience import migrate_favorites
+        saved_keys = list(saved_settings.get("favorite_servers", []) or [])[:3]
+        self._favorite_keys = migrate_favorites(saved_keys, self.configs)
+        if self._favorite_keys != saved_keys:
+            storage.update_settings({"favorite_servers": self._favorite_keys})
         self._last_connect_error = ""
         self._tray_pinger: Optional[object] = None  # PingerThread instance
         self._connect_worker: Optional[_ConnectWorker] = None
@@ -818,6 +822,8 @@ class MainWindow(QMainWindow):
     def _engine_tag(self) -> str:
         """Short status-line label for the active dataplane."""
         if self.manager.current_mode() != MODE_TUN:
+            if self.manager.system_proxy_applied is False:
+                return tr("mw.manual_proxy", port=sing_box_config.ports.proxy)
             return tr("mw.engine_proxy")
         return "TUN · sing-box"
 
@@ -1220,7 +1226,7 @@ class MainWindow(QMainWindow):
             notices.append(tr(
                 key,
                 addr=f"{sing_box_config.PROXY_LISTEN_HOST}:"
-                     f"{sing_box_config.PROXY_LISTEN_PORT}"))
+                     f"{sing_box_config.ports.proxy}"))
         if inactive:
             items = "; ".join(
                 f"{tr('prot.' + name)} — {tr('prot.reason.' + state)}"
@@ -1247,11 +1253,12 @@ class MainWindow(QMainWindow):
             f"[*] Подключено к «{self._active_config.name}» ({self._engine_tag()})"
         )
         # On-disk lifecycle line — no server name/secret.
-        app_log.log(f"[connect] mode=TUN engine={self.manager.current_engine()}")
-        show_toast(self, tr("mw.toast_connected", name=self._active_config.name), kind="success")
-        # After the "connected" toast has had its moment — show_toast replaces
-        # whatever is on screen, so firing now would erase it.
-        QTimer.singleShot(4000, self._warn_inactive_protections)
+        app_log.log(f"[connect] mode={self.manager.current_mode()} engine={self.manager.current_engine()}")
+        if self.manager.system_proxy_applied is False:
+            self._warn_inactive_protections()
+        else:
+            show_toast(self, tr("mw.toast_connected", name=self._active_config.name), kind="success")
+            QTimer.singleShot(4000, self._warn_inactive_protections)
         self._refresh_home()
         # v1.14.3: show country + map immediately based on the config
         # name's flag emoji. No waiting for the 2-second probe — user
@@ -1317,7 +1324,7 @@ class MainWindow(QMainWindow):
         # Probe via the sing-box loopback health proxy (forced to outbound=proxy),
         # so the shown IP is the VPN egress, not the local IP.
         socks_proxy = (f"{sing_box_config.HEALTH_PROXY_HOST}:"
-                       f"{sing_box_config.HEALTH_PROXY_PORT}")
+                       f"{sing_box_config.ports.health}")
         from ..core.i18n import current_locale
         self._ip_probe = _IpProbeWorker(socks_proxy, current_locale(), parent=self)
         self._ip_probe.resolved.connect(

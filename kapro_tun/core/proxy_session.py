@@ -39,22 +39,25 @@ def begin(host: str, port: int) -> bool:
     system proxy at all.
     """
     try:
+        if is_active() and not end():
+            return False
         state = system_proxy.get_state()
         services = list((state or {}).get("services") or {})
         if not services:
             # Not one network service whose settings could be read: there
             # would be nothing to put back afterwards, so nothing is changed.
             return False
-        paths.write_secure_text(_journal(), json.dumps(state, ensure_ascii=False))
+        snapshot = dict(state, listener_port=port)
+        paths.write_secure_text(_journal(), json.dumps(snapshot, ensure_ascii=False))
     except Exception:
         return False
     try:
         # Only the services in the snapshot: what could not be read is not
         # ours to change.
         system_proxy.set_proxy(host, port, services=services)
+        applied = system_proxy.mac_proxy_applied(host, port, services)
     except Exception:
-        pass
-    applied = _points_at(host, port)
+        applied = False
     if not applied:
         # Nothing (or only part) took effect. Put back whatever did change and
         # drop the journal, so a refused attempt leaves the machine untouched.
@@ -81,13 +84,17 @@ def end() -> bool:
     state = _read_journal()
     if state is None:
         return True
-    ours = (sing_box_config.PROXY_LISTEN_HOST, sing_box_config.PROXY_LISTEN_PORT)
+    port = state.pop("listener_port", sing_box_config.PROXY_LISTEN_PORT)
+    ours = (sing_box_config.PROXY_LISTEN_HOST, port)
     try:
         if state:
             system_proxy.restore(state)
     except Exception:
         pass
     if _points_at(*ours):
+        if state:
+            # Partial restore: preserve other services and retry the snapshot later.
+            return False
         # The restore did not take, or there was no readable snapshot to
         # restore from. Switching the proxy off loses a pre-existing setting
         # we could not put back; leaving it on a listener that is gone loses
@@ -108,7 +115,7 @@ def end() -> bool:
 def points_at_listener() -> bool:
     """True if the system proxy points at our listener right now — whoever
     set it."""
-    return _points_at(sing_box_config.PROXY_LISTEN_HOST, sing_box_config.PROXY_LISTEN_PORT)
+    return _points_at(sing_box_config.PROXY_LISTEN_HOST, sing_box_config.ports.proxy)
 
 
 def recover() -> bool:
@@ -118,8 +125,7 @@ def recover() -> bool:
     journal on disk cannot belong to a live session of ours."""
     if _read_journal() is None:
         return False
-    end()
-    return True
+    return end()
 
 
 def is_active() -> bool:

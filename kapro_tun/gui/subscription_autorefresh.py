@@ -15,7 +15,7 @@ from ..core import storage
 from ..core.parser import ProxyConfig
 from ..core.subscription import (
     SubscriptionResult,
-    import_with_dpi_fallback,
+    refresh_subscription,
 )
 
 # Re-check the subscription every 12 hours. Same cadence as most
@@ -31,7 +31,7 @@ INITIAL_DELAY_MS = 90 * 1000
 
 
 class _RefreshWorker(QThread):
-    """Run import_with_dpi_fallback off the UI thread, emit results."""
+    """Run refresh_subscription off the UI thread, emit results."""
     succeeded = Signal(object)  # SubscriptionResult
     failed = Signal(str)
 
@@ -44,7 +44,7 @@ class _RefreshWorker(QThread):
         try:
             # DPI-blocked direct fetch falls back through the sing-box
             # health-proxy (tunnels via the active VPN). v3.1.2.
-            result = import_with_dpi_fallback(self._url)
+            result = refresh_subscription(self._url)
             self.succeeded.emit(result)
         except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")
@@ -99,7 +99,7 @@ class SubscriptionAutoRefresh(QObject):
         Just calls _tick() directly; the result still routes through the
         same configs_added / log_message signals as a scheduled refresh.
         """
-        self._tick()
+        self._tick(manual=True)
 
     # Don't re-fetch on every (re)connect — a flapping tunnel could otherwise
     # hammer the provider. Only refresh on connect if the last successful
@@ -124,23 +124,15 @@ class SubscriptionAutoRefresh(QObject):
         """End of initial 90 s delay — fire first refresh + start the
         recurring 12 h interval.
         """
-        # Privacy mode (v3.6.x): a background fetch every 12 h is a clean heartbeat
-        # telling the provider this device is alive, and how many devices a
-        # subscription has. When the user opts into minimal metadata we simply do
-        # not schedule it — the subscription is refreshed only when they ask.
-        try:
-            from ..core import storage as _st
-            if bool(_st.load_settings().get("minimal_metadata", False)):
-                return
-        except Exception:
-            pass
+        # Check privacy at each tick, including after a settings change.
         self._timer.start(REFRESH_INTERVAL_MS)
         self._tick()
 
-    def _tick(self) -> None:
+    def _tick(self, *, manual: bool = False) -> None:
         settings = storage.load_settings()
-        if not settings.get("subscription_auto_refresh", True):
-            return  # user disabled it
+        if not manual and (settings.get("minimal_metadata", False)
+                           or not settings.get("subscription_auto_refresh", True)):
+            return
         url = (settings.get("subscription_url") or "").strip()
         if not url:
             return  # no subscription configured — nothing to refresh

@@ -42,7 +42,7 @@ import requests
 from .. import __version__
 from .i18n import tr
 from .parser import ParseError, ProxyConfig, parse
-from .sing_box_config import HEALTH_PROXY_PORT
+from .sing_box_process import live_health_port
 
 # Wire User-Agent for subscription fetches. This is a COMPATIBILITY TOKEN,
 # not branding — DO NOT rename it to match the app.
@@ -334,6 +334,17 @@ def is_placeholder_config(cfg: ProxyConfig) -> bool:
     return False
 
 
+class EmptySubscription(ValueError):
+    """The provider answered but there are no usable servers to refresh."""
+
+
+def refresh_subscription(url: str) -> SubscriptionResult:
+    result = import_with_dpi_fallback(url)
+    if not result.configs:
+        raise EmptySubscription(tr("add2.none_title"))
+    return result
+
+
 def classify_fetch_error(exc: Exception) -> FetchError:
     """Map a fetch exception to an accurate, actionable message.
 
@@ -342,6 +353,8 @@ def classify_fetch_error(exc: Exception) -> FetchError:
     and manual browser-paste won't conjure a subscription that 404s.
     """
     raw = f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, EmptySubscription):
+        return FetchError("empty", raw, tr("add2.none_title"), tr("add2.none_text"), True)
     resp = getattr(exc, "response", None)
     status = getattr(resp, "status_code", None) if resp is not None else None
     if status is not None:
@@ -580,7 +593,8 @@ def endpoint_key(cfg: ProxyConfig) -> tuple:
     authenticate to it. The display name is deliberately not part of it."""
     ob = cfg.outbound
     return (cfg.protocol, str(ob.get("server", "")).strip().lower(),
-            ob.get("server_port"), str(ob.get("uuid") or ob.get("password") or ""))
+            ob.get("server_port"), str(ob.get("uuid") or ob.get("password") or ""),
+            json.dumps(ob.get("transport"), sort_keys=True, ensure_ascii=True))
 
 
 def _same_server(a: ProxyConfig, b: ProxyConfig) -> bool:
@@ -740,8 +754,19 @@ def import_subscription(
     body, userinfo, headers = _fetch(url, timeout, proxy_url=proxy_url,
                                      minimal_metadata=minimal_metadata)
     result = result_from_body(body, via_proxy=bool(proxy_url))
+    # Providers sometimes give different transports the same display name.
+    # Disambiguate them before merge_configs treats the name as a key rotation.
+    sid = source_id(url)
+    taken = {_name_key(cfg.name) for cfg in result.configs}
+    seen = {}
     for cfg in result.configs:
-        cfg.source = source_id(url)
+        cfg.source = sid
+        name = _name_key(cfg.name)
+        key = endpoint_key(cfg)
+        if name in seen and seen[name] != key:
+            cfg.name = _unique_name(cfg.name, taken)
+        else:
+            seen[name] = key
     result.userinfo = userinfo
     result.support_url = str(headers.get("Support-Url", "") or "")
     result.account_url = str(headers.get("Profile-Web-Page-Url", "") or "")
@@ -757,7 +782,7 @@ def import_subscription(
 def import_with_dpi_fallback(
     url: str,
     local_proxy_host: str = "127.0.0.1",
-    local_proxy_port: int = HEALTH_PROXY_PORT,
+    local_proxy_port: Optional[int] = None,
     timeout: tuple[float, float] = (10, 20),
 ) -> SubscriptionResult:
     """Fetch a subscription, automatically retrying via the active VPN tunnel
@@ -788,13 +813,15 @@ def import_with_dpi_fallback(
         _minimal = bool(_storage.load_settings().get("minimal_metadata", False))
     except Exception:
         _minimal = False
+    if local_proxy_port is None:
+        local_proxy_port = live_health_port()
     if _minimal:
         # Privacy mode must never cost the user their subscription. Some
         # providers accept only their own idea of a known client, so if the
         # anonymised identity comes back with nothing usable we retry once with
         # the normal one and say so, instead of leaving an empty server list.
         proxy_url = (f"http://{local_proxy_host}:{local_proxy_port}"
-                     if _probe_local_proxy(local_proxy_host, local_proxy_port)
+                     if local_proxy_port and _probe_local_proxy(local_proxy_host, local_proxy_port)
                      else None)
         try:
             res = import_subscription(url, timeout=timeout, proxy_url=proxy_url,
@@ -816,7 +843,7 @@ def import_with_dpi_fallback(
     except requests.RequestException as direct_err:
         if not _looks_like_dpi_block(direct_err):
             raise
-        if not _probe_local_proxy(local_proxy_host, local_proxy_port):
+        if not local_proxy_port or not _probe_local_proxy(local_proxy_host, local_proxy_port):
             # No active tunnel to fall back through — surface the
             # original DPI error so the caller's "connect first" hint
             # makes sense to the user.

@@ -23,7 +23,7 @@ import socket
 import struct
 import subprocess
 import sys
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from . import geoip_ru, paths, win_tools
 
@@ -771,7 +771,7 @@ def build_config(
             "type": "mixed",
             "tag": "health-probe",
             "listen": HEALTH_PROXY_HOST,
-            "listen_port": HEALTH_PROXY_PORT,
+            "listen_port": ports.health,
         }],
         "outbounds": [
             outbound,
@@ -830,6 +830,40 @@ PROXY_LISTEN_PORT = 2080
 CLASH_API_PORT = 2083
 
 
+class LocalPorts(NamedTuple):
+    health: int = HEALTH_PROXY_PORT
+    proxy: int = PROXY_LISTEN_PORT
+    api: int = CLASH_API_PORT
+
+
+# One engine per desktop application. Publish the entire selection together
+# so the GUI, diagnostics and config writers see the same session.
+ports = LocalPorts()
+
+
+def select_ports(proxy_mode: bool) -> None:
+    import errno
+    from contextlib import ExitStack
+
+    def choose(preferred: int) -> int:
+        sock = sockets.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            sock.bind((HEALTH_PROXY_HOST, preferred))
+        except OSError as exc:
+            if exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                raise
+            sock.bind((HEALTH_PROXY_HOST, 0))
+        return sock.getsockname()[1]
+
+    global ports
+    with ExitStack() as sockets:
+        health = choose(HEALTH_PROXY_PORT)
+        ports = (LocalPorts(health, choose(PROXY_LISTEN_PORT), choose(CLASH_API_PORT))
+                 if proxy_mode else LocalPorts(health))
+
+
 def build_proxy_config(
     proxy,
     direct_domains: list[str],
@@ -885,11 +919,11 @@ def build_proxy_config(
         "dns": dns_block,
         "inbounds": [
             {"type": "mixed", "tag": "proxy-in",
-             "listen": PROXY_LISTEN_HOST, "listen_port": PROXY_LISTEN_PORT},
+             "listen": PROXY_LISTEN_HOST, "listen_port": ports.proxy},
             # Same loopback health inbound as the TUN config, so readiness and
             # runtime health checks are shared code, not a second variant.
             {"type": "mixed", "tag": "health-probe",
-             "listen": HEALTH_PROXY_HOST, "listen_port": HEALTH_PROXY_PORT},
+             "listen": HEALTH_PROXY_HOST, "listen_port": ports.health},
         ],
         "outbounds": [
             outbound,
@@ -906,7 +940,7 @@ def build_proxy_config(
         # connections and switch modes, so "local only" is not enough on a
         # machine where any process can reach 127.0.0.1.
         config["experimental"] = {"clash_api": {
-            "external_controller": f"{PROXY_LISTEN_HOST}:{CLASH_API_PORT}",
+            "external_controller": f"{PROXY_LISTEN_HOST}:{ports.api}",
             "secret": api_secret,
         }}
     return config

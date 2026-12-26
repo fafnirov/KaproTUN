@@ -24,6 +24,7 @@ Design rules:
 from __future__ import annotations
 
 import socket
+import urllib.parse
 import urllib.request
 # Import the executor eagerly (not via concurrent.futures.<attr> at first use).
 # concurrent.futures lazily imports its .thread submodule on first attribute
@@ -124,12 +125,20 @@ def singbox_outbound_probe(proxy_url: str, timeout: float = 2.5) -> bool:
     return http_probe(proxy_url, timeout=timeout, urls=_SYSTEM_TUN_PROBE_URLS)
 
 
+class _ExplicitProxy(urllib.request.ProxyHandler):
+    """Health requests must use our loopback proxy even under NO_PROXY=*."""
+
+    def proxy_open(self, req, proxy, type):
+        # Both endpoints use a plain HTTP listener, including HTTPS CONNECT.
+        req.set_proxy(urllib.parse.urlsplit(proxy).netloc, "http")
+
+
 def _trace_egress_ip(proxy_url: str | None, timeout: float = 2.5) -> str:
     """Return IPv4 from Cloudflare trace through an explicit or system path."""
     try:
         proxies = ({"http": proxy_url, "https": proxy_url}
                    if proxy_url else {})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+        opener = urllib.request.build_opener(_ExplicitProxy(proxies))
         req = urllib.request.Request(
             _EGRESS_TRACE_URL,
             headers={"User-Agent": "KaproTUN-egress-health"},
@@ -193,7 +202,7 @@ def http_probe(proxy_url: str, timeout: float = 3.0,
     global _last_http_error
     targets = urls if urls else _TUNNEL_PROBE_URLS
     try:
-        handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        handler = _ExplicitProxy({"http": proxy_url, "https": proxy_url})
         opener = urllib.request.build_opener(handler)
     except Exception as e:
         _last_http_error = _describe(e)

@@ -119,6 +119,15 @@ def is_benign_noise(line: str, live: bool = True) -> bool:
     return False
 
 
+_live_engine: Optional[tuple[subprocess.Popen, int]] = None
+
+
+def live_health_port() -> Optional[int]:
+    """Only route subscription requests through our own verified engine."""
+    live = _live_engine
+    return live[1] if live is not None and live[0].poll() is None else None
+
+
 class SingBoxProcess:
     """Wraps a sing-box subprocess (start/stop/is_running/pid/recent_logs)."""
 
@@ -151,6 +160,10 @@ class SingBoxProcess:
         """Called by the controller once the connect-time liveness check passes.
         Switches the log filter from 'startup' (surface ambiguous network errors
         as a connect diagnostic) to 'live' (treat them as transient noise)."""
+        from . import sing_box_config
+        global _live_engine
+        if self._proc is not None:
+            _live_engine = (self._proc, sing_box_config.ports.health)
         self._live = True
 
     def _release_guard(self) -> None:
@@ -231,11 +244,16 @@ class SingBoxProcess:
                 win_job.assign(self._proc.pid)
             except Exception:
                 pass
-        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        with self._lock:
+            self._recent.clear()
+        self._reader = threading.Thread(target=self._read_loop, args=(self._proc,), daemon=True)
         self._reader.start()
 
     def stop(self, timeout: float = 3.0) -> None:
+        global _live_engine
         proc = self._proc
+        if _live_engine is not None and _live_engine[0] is proc:
+            _live_engine = None
         if proc is None:
             self._release_guard()
             return
@@ -267,8 +285,9 @@ class SingBoxProcess:
         with self._lock:
             return list(self._recent)
 
-    def _read_loop(self) -> None:
-        proc = self._proc
+    def _read_loop(self, proc=None) -> None:
+        if proc is None:
+            proc = self._proc
         if proc is None or proc.stdout is None:
             return
         for line in proc.stdout:
@@ -279,6 +298,8 @@ class SingBoxProcess:
             # (not yet live) ambiguous network errors ARE forwarded so a connect
             # failure is visible; once live they're treated as transient noise.
             with self._lock:
+                if proc is not self._proc:
+                    return
                 self._recent.append(line)
             if self._on_log and not is_benign_noise(line, live=self._live):
                 try:

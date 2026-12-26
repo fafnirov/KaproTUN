@@ -16,6 +16,18 @@ def favorite_key(config) -> str:
     return hashlib.sha256(json.dumps(identity, ensure_ascii=True).encode()).hexdigest()
 
 
+def migrate_favorites(keys, configs) -> list[str]:
+    """4.2.5 hashed only the first four fields, before transport was included."""
+    if not keys:
+        return []
+    legacy = {}
+    for cfg in configs:
+        identity = (cfg.source, endpoint_key(cfg)[:4])
+        old = hashlib.sha256(json.dumps(identity, ensure_ascii=True).encode()).hexdigest()
+        legacy.setdefault(old, favorite_key(cfg))
+    return list(dict.fromkeys(legacy.get(key, key) for key in keys))
+
+
 def reconcile_favorites(keys, before, after) -> list[str]:
     result = list(dict.fromkeys(keys))
     for previous in before:

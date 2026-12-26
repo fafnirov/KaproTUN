@@ -282,8 +282,13 @@ class ConnectionManager:
         # until it is stopped; the new session has to be able to write a new
         # config over the old one.
         self.sing_box_process.stop()
+        proxy_mode = self.planned_mode() == MODE_HTTP_PROXY
         try:
-            if self.planned_mode() == MODE_HTTP_PROXY:
+            sing_box_config.select_ports(proxy_mode)
+        except OSError as exc:
+            raise ConnectionError(tr("err.singbox_start_failed", error=exc)) from exc
+        try:
+            if proxy_mode:
                 self._connect_proxy_sing_box(config, direct_domains)
             else:
                 self._connect_tun_sing_box(config, direct_domains)
@@ -468,7 +473,7 @@ class ConnectionManager:
                 return None
             return xray_stats.query_clash_totals(
                 sing_box_config.PROXY_LISTEN_HOST,
-                sing_box_config.CLASH_API_PORT, self._api_secret)
+                sing_box_config.ports.api, self._api_secret)
         return xray_stats.query_tun_iface_stats(sing_box_config.tun_interface_name())
 
     def tun_dns_guarded(self) -> bool:
@@ -557,7 +562,7 @@ class ConnectionManager:
     @staticmethod
     def _singbox_health_proxy_url() -> str:
         return (f"http://{sing_box_config.HEALTH_PROXY_HOST}:"
-                f"{sing_box_config.HEALTH_PROXY_PORT}")
+                f"{sing_box_config.ports.health}")
 
     # --- runtime memory watchdog (v2.1.6) ---------------------------------
 
@@ -697,23 +702,27 @@ class ConnectionManager:
         # times out the http probe ~5 s), so counting `waited += interval` made
         # a nominal 15 s gate actually run ~2 minutes (20 iterations × ~6 s real)
         # before failing — the user stared at "Проверяю…" far too long.
-        start = time.time()
-        while time.time() - start < deadline:
+        start = time.monotonic()
+        while time.monotonic() - start < deadline:
+            if not self.sing_box_process.is_running():
+                return False
             dns_ok = dns_health.probe(timeout=1.5, attempts=1)
             transport_ok = (dns_health.singbox_outbound_probe(
                                 self._singbox_health_proxy_url(), timeout=2.5)
                             if dns_ok else False)
             if dns_ok and transport_ok:
-                return True
+                return self.sing_box_process.is_running()
             if not self.sing_box_process.is_running():
                 return False
             recent = "\n".join(self.sing_box_process.recent_logs()[-30:]).lower()
             if recent.count("crypto_error") >= 3:
                 return False
             time.sleep(interval)
-        return (dns_health.probe(timeout=1.5, attempts=1)
+        return (self.sing_box_process.is_running()
+                and dns_health.probe(timeout=1.5, attempts=1)
                 and dns_health.singbox_outbound_probe(
-                    self._singbox_health_proxy_url(), timeout=2.5))
+                    self._singbox_health_proxy_url(), timeout=2.5)
+                and self.sing_box_process.is_running())
 
     def _connect_tun_sing_box(self, config: ProxyConfig, direct_domains: list[str]) -> None:
         """sing-box native-TUN connect (v3.0.0 primary). sing-box owns the TUN
@@ -865,6 +874,8 @@ class ConnectionManager:
         with what the check itself ran into. A dead server, a certificate our
         own TLS could not verify and a refused loopback connection are three
         different problems, and until v4.1.5 they read the same."""
+        if not self.sing_box_process.is_running():
+            return tr("err.singbox_died_on_start") + (f":\n{tail}" if tail else ".")
         text = tr("err.singbox_no_real_traffic")
         reason = dns_health.last_http_error()
         if reason:
@@ -930,7 +941,10 @@ class ConnectionManager:
         # netlink route-add is rejected by the kernel. Now that the TUN
         # device exists, lay the routing + DNS ourselves via iproute2/
         # resolvectl. No-op on Windows/macOS, where auto_route already did it.
-        linux_tun_route.setup()
+        try:
+            linux_tun_route.setup()
+        except RuntimeError as exc:
+            raise ConnectionError(tr("err.linux_route_failed", error=exc)) from exc
         self.connection_stage = "verify"
         # The process being alive and DNS resolving are not enough: encrypted
         # DNS is intentionally independent of the VPN transport. Require a
@@ -1025,7 +1039,7 @@ class ConnectionManager:
         # Only now, with a listener that is proven to carry traffic, touch the
         # system: pointing the proxy at a dead port would cut the user off.
         host, port = (sing_box_config.PROXY_LISTEN_HOST,
-                      sing_box_config.PROXY_LISTEN_PORT)
+                      sing_box_config.ports.proxy)
         self.connection_stage = "system_proxy"
         self.system_proxy_applied = proxy_session.begin(host, port)
         if self.system_proxy_applied:

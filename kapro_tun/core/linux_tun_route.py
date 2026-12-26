@@ -12,16 +12,16 @@
     `route.default_mark=1`) уходит мимо TUN через основную таблицу — иначе
     соединение к VPN-серверу зациклилось бы обратно в туннель;
   • systemd-resolved: DNS вешается на TUN (`resolvectl dns/default-route`),
-    чтобы getaddrinfo резолвил через туннель (sing-box hijack-dns ловит :53);
-  • net.ipv4.ip_forward=1 — gvisor UDP-NAT надёжнее с включённым форвардингом.
+    чтобы getaddrinfo резолвил через туннель (sing-box hijack-dns ловит :53).
 
-Всё best-effort и идемпотентно. `teardown()` возвращает систему как было.
+Для локального TUN глобальный IP forwarding не меняем. `teardown()` возвращает систему как было.
 Только Linux: на Windows/macOS auto_route работает, модуль не задействуется.
 """
 from __future__ import annotations
 
 import subprocess
 import sys
+import time
 
 TABLE = "2022"
 TUN_DEVICE = "KaproTun"
@@ -54,36 +54,44 @@ def _run(args: list[str]) -> int:
         return -1
 
 
+def _require(args: list[str]) -> None:
+    if _run(args) != 0:
+        raise RuntimeError("Linux TUN: " + " ".join(args))
+
+
 def setup() -> None:
-    """Проложить маршруты и настроить DNS ПОСЛЕ того как sing-box поднял TUN.
-    Идемпотентно: сначала снимает любые остатки прошлой сессии."""
+    """Fail closed if the proxy is alive but system routing did not come up."""
     if not applies():
         return
-    _run(["sysctl", "-w", "net.ipv4.ip_forward=1"])
-    teardown()  # очистить возможные остатки до повторной установки
-    _run(["ip", "route", "add", "default", "dev", TUN_DEVICE, "table", TABLE])
-    _run(["ip", "rule", "add", "fwmark", MARK, "lookup", "main",
-          "priority", RULE_MARK_PRIORITY])
-    _run(["ip", "rule", "add", "from", "all", "lookup", TABLE,
-          "priority", RULE_TUN_PRIORITY])
-    # Внешний IPv6 — в отказ, а не мимо туннеля (см. IPV6_GLOBAL_UNICAST).
-    # `add`, не `replace`: если у пользователя уже есть свой маршрут на этот
-    # префикс, не затираем его (teardown снимает только `unreachable`).
-    _run(["ip", "-6", "route", "add", "unreachable", IPV6_GLOBAL_UNICAST])
-    # systemd-resolved → DNS через TUN (иначе getaddrinfo минует туннель)
-    _run(["resolvectl", "dns", TUN_DEVICE, TUN_DNS_TARGET])
-    _run(["resolvectl", "default-route", TUN_DEVICE, "yes"])
-    _run(["resolvectl", "flush-caches"])
+    teardown()
+    try:
+        # Popen returns before sing-box has necessarily created the interface.
+        deadline = time.monotonic() + 4
+        while _run(["ip", "link", "show", "dev", TUN_DEVICE]):
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Linux TUN: {TUN_DEVICE} unavailable")
+            time.sleep(0.1)
+        _require(["ip", "route", "add", "default", "dev", TUN_DEVICE, "table", TABLE])
+        _require(["ip", "rule", "add", "fwmark", MARK, "lookup", "main",
+                  "priority", RULE_MARK_PRIORITY])
+        _require(["ip", "-6", "route", "add", "unreachable", IPV6_GLOBAL_UNICAST])
+        _require(["resolvectl", "dns", TUN_DEVICE, TUN_DNS_TARGET])
+        _require(["resolvectl", "default-route", TUN_DEVICE, "yes"])
+        _require(["ip", "rule", "add", "from", "all", "lookup", TABLE,
+                  "priority", RULE_TUN_PRIORITY])
+        _run(["resolvectl", "flush-caches"])
+    except RuntimeError:
+        teardown()
+        raise
 
 
 def teardown() -> None:
-    """Снять всё, что поставил setup(). Безопасно вызывать, даже если ничего не
-    устанавливалось (каждая команда не падает на отсутствующем правиле)."""
+    """Match our routes and rules rather than flushing an entire routing table."""
     if not applies():
         return
-    _run(["resolvectl", "revert", TUN_DEVICE])
-    _run(["ip", "rule", "del", "priority", RULE_TUN_PRIORITY])
-    _run(["ip", "rule", "del", "priority", RULE_MARK_PRIORITY])
-    _run(["ip", "route", "flush", "table", TABLE])
+    _run(["ip", "rule", "del", "from", "all", "lookup", TABLE, "priority", RULE_TUN_PRIORITY])
+    _run(["ip", "rule", "del", "fwmark", MARK, "lookup", "main", "priority", RULE_MARK_PRIORITY])
+    _run(["ip", "route", "del", "default", "dev", TUN_DEVICE, "table", TABLE])
     _run(["ip", "-6", "route", "del", "unreachable", IPV6_GLOBAL_UNICAST])
+    _run(["resolvectl", "revert", TUN_DEVICE])
     _run(["resolvectl", "flush-caches"])

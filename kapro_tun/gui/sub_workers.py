@@ -6,7 +6,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, Signal
 
-from ..core.subscription import classify_fetch_error, import_with_dpi_fallback
+from ..core.subscription import classify_fetch_error, import_with_dpi_fallback, refresh_subscription
 from .background import Background
 
 
@@ -48,7 +48,7 @@ class SubscriptionsRefresh(Background):
         errors: list[tuple] = []   # (url, FetchError)
         for url in self._urls:
             try:
-                res = import_with_dpi_fallback(url)
+                res = refresh_subscription(url)
             except Exception as e:
                 errors.append((url, classify_fetch_error(e)))
                 continue

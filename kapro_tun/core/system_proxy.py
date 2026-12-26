@@ -295,7 +295,7 @@ def _mac_set_proxy(host: str, port: int, override: str,
 
     Failures are swallowed per service (a Bluetooth PAN has no proxy slots),
     which is exactly why callers must not treat a clean return as success —
-    use mac_proxy_points_at() to find out what actually took effect.
+    use mac_proxy_applied() to find out what actually took effect.
     """
     global _mac_last_refusal
     _mac_last_refusal = ""
@@ -338,26 +338,30 @@ def mac_account_is_admin() -> bool:
         return True
 
 
-def mac_proxy_points_at(host: str, port: int) -> bool:
-    """True if at least one active service really has its web proxy enabled
-    and pointing at host:port.
+def _matches_listener(slot: dict, host: str, port: int) -> bool:
+    return (slot.get("enabled", "").lower() == "yes"
+            and slot.get("server") == host and slot.get("port") == str(port))
 
-    This is the only trustworthy answer to "did the system proxy apply".
-    networksetup changes network settings through an authorization check:
-    an administrator account passes it silently, but a standard account is
-    refused, and the refusal arrives as an ordinary non-zero exit that
-    _mac_set_proxy has to tolerate anyway. Reading the setting back is the
-    difference between "connected" and "connected, but nothing is using it".
-    """
+
+def mac_proxy_applied(host: str, port: int, services: list[str]) -> bool:
+    """Full coverage requires all three slots on every enabled service."""
+    if not services or set(_mac_active_services()) != set(services):
+        return False
+    for svc in services:
+        for _, verb, *_ in _MAC_SLOTS:
+            if not _matches_listener(_mac_query_one(svc, verb), host, port):
+                return False
+        if _mac_query_one(svc, "-getautoproxyurl").get("enabled", "").lower() != "no":
+            return False
+    return True
+
+
+def mac_proxy_points_at(host: str, port: int) -> bool:
+    """Cleanup must catch even a single remaining HTTPS or SOCKS setting."""
     if sys.platform != "darwin":
         return False
-    for svc in _mac_active_services():
-        cur = _mac_query_one(svc, "-getwebproxy")
-        if (cur.get("enabled", "").lower() == "yes"
-                and cur.get("server") == host
-                and cur.get("port") == str(port)):
-            return True
-    return False
+    return any(_matches_listener(_mac_query_one(svc, verb), host, port)
+               for svc in _mac_active_services() for _, verb, *_ in _MAC_SLOTS)
 
 
 def _mac_disable_proxy() -> None:

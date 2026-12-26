@@ -4144,14 +4144,7 @@ def _subs_dpi_fallback_uses_health_proxy() -> None:
     import requests as _rq
     from kapro_tun.core import subscription as _sub
     from kapro_tun.core.sing_box_config import HEALTH_PROXY_PORT
-    # 1) the default fallback port is the live health-proxy, not the dead 2080.
-    default = inspect.signature(
-        _sub.import_with_dpi_fallback).parameters["local_proxy_port"].default
-    if default != HEALTH_PROXY_PORT:
-        raise AssertionError(
-            f"DPI-fallback default must be HEALTH_PROXY_PORT ({HEALTH_PROXY_PORT}), got {default}")
-    if default == 2080:
-        raise AssertionError("fallback still points at the removed xray proxy (:2080)")
+    # Resolve the current engine's listener at call time (it may be dynamic).
     # 2) on a DPI-looking failure, the fallback actually probes that port.
     probed: dict = {}
     o_probe, o_import = _sub._probe_local_proxy, _sub.import_subscription
@@ -4163,7 +4156,9 @@ def _subs_dpi_fallback_uses_health_proxy() -> None:
     _sub.import_subscription = _boom
     try:
         try:
-            _sub.import_with_dpi_fallback("https://provider.example/sub")
+            from unittest.mock import patch
+            with patch.object(_sub, "live_health_port", return_value=HEALTH_PROXY_PORT):
+                _sub.import_with_dpi_fallback("https://provider.example/sub")
         except _rq.exceptions.SSLError:
             pass  # VPN down → re-raising the DPI error is the correct behaviour
     finally:
@@ -5954,7 +5949,7 @@ def _v3_connect_is_forgiving() -> None:
         raise AssertionError("connect must mark_live() on success")
     # The poll helpers must be deadline-bounded loops that succeed on first hit.
     dns_src = _ins.getsource(_C.ConnectionManager._wait_for_singbox_ready)
-    if "while" not in dns_src or "deadline" not in dns_src or "return True" not in dns_src:
+    if "while" not in dns_src or "deadline" not in dns_src or "is_running()" not in dns_src:
         raise AssertionError("_wait_for_singbox_ready must be a bounded poll loop")
     if "singbox_outbound_probe" not in dns_src:
         raise AssertionError("sing-box readiness must probe the proxy outbound for live transport (v3.1.1)")
@@ -7386,7 +7381,7 @@ def _proxy_session_journal_restores() -> None:
     before = {"_os": "mac", "services": {"Wi-Fi": {"http": {"enabled": "No"}}}}
     log = []
     o = (_pa.proxy_recovery_file, _sp.get_state, _sp.set_proxy, _sp.restore,
-         _sp.mac_proxy_points_at, _sp.disable_proxy)
+         _sp.mac_proxy_points_at, _sp.disable_proxy, _sp.mac_proxy_applied)
     _pa.proxy_recovery_file = lambda: journal
     _sp.get_state = lambda: before
     # v4.1.6: end() reads the setting back after restoring, so the fake has to
@@ -7408,9 +7403,10 @@ def _proxy_session_journal_restores() -> None:
         _sp.set_proxy = set_proxy
 
         _sp.mac_proxy_points_at = lambda h, p: live["ours"]
+        _sp.mac_proxy_applied = lambda h, p, services: live["ours"]
         if not _ps.begin("127.0.0.1", 2080):
             raise AssertionError("begin() reported failure on an applied proxy")
-        if _json.loads(journal.read_text(encoding="utf-8")) != before:
+        if _json.loads(journal.read_text(encoding="utf-8")) != dict(before, listener_port=2080):
             raise AssertionError("journal does not hold the pre-session settings")
         _ps.end()
         if ("restore", before) not in log or journal.exists():
@@ -7433,7 +7429,7 @@ def _proxy_session_journal_restores() -> None:
             raise AssertionError("refused change left a journal behind")
     finally:
         (_pa.proxy_recovery_file, _sp.get_state, _sp.set_proxy, _sp.restore,
-         _sp.mac_proxy_points_at, _sp.disable_proxy) = o
+         _sp.mac_proxy_points_at, _sp.disable_proxy, _sp.mac_proxy_applied) = o
 
 
 def _mac_system_proxy_covers_socks_and_verifies() -> None:
@@ -9177,7 +9173,7 @@ def _v41_add_server_page() -> None:
                          type(value).__name__))
 
     sink = _Sink()
-    with _v4_patched(sw, import_with_dpi_fallback=fake_import):
+    with _v4_patched(sw, import_with_dpi_fallback=fake_import, refresh_subscription=fake_import):
         ok, bad = sw.SubscriptionFetch(url), sw.SubscriptionFetch("https://bad.example/s")
         ok.succeeded.connect(sink.take)
         bad.failed.connect(sink.take)
@@ -11656,7 +11652,11 @@ def _v415_traffic_check_can_verify_tls() -> None:
             raise AssertionError(f"the check's failure reason is lost: {dns_health.last_http_error()!r}")
         logged: list = []
         with _v4_patched(_c.app_log, log=lambda m: logged.append(str(m))):
-            text = _c.ConnectionManager._no_traffic_error(None, "")
+            from unittest.mock import Mock
+            mgr = object.__new__(_c.ConnectionManager)
+            mgr.sing_box_process = Mock()
+            mgr.sing_box_process.is_running.return_value = True
+            text = mgr._no_traffic_error("")
         if "CERTIFICATE_VERIFY_FAILED" not in text or not any("CERTIFICATE_VERIFY_FAILED" in l for l in logged):
             raise AssertionError("a failed traffic check does not tell the user or the log why")
 
@@ -11819,8 +11819,8 @@ def _v416_mac_proxy_is_given_back() -> None:
         ns.unreadable.add("Wi-Fi")
         before = ns.snapshot()
         with _v4_patched(sp, subprocess=ns.as_subprocess()):
-            if not ps.begin(*ours):
-                raise AssertionError("one unreadable service stopped the others from being used")
+            if ps.begin(*ours):
+                raise AssertionError("unreadable service was counted as protected")
             if ns.snapshot()["Wi-Fi"] != before["Wi-Fi"]:
                 raise AssertionError("a service that could not be read was changed anyway")
             ps.end()
@@ -11897,7 +11897,7 @@ def _v416_mac_proxy_is_given_back() -> None:
         with _v4_patched(sp, mac_account_is_admin=lambda: is_admin), \
                 _v4_patched(mw, show_toast=lambda _w, text, **_k: said.append(text)):
             mw.MainWindow._warn_inactive_protections(_Win())
-        want = mw.tr(key, addr="127.0.0.1:2080")
+        want = mw.tr(key, addr=f"127.0.0.1:{mw.sing_box_config.ports.proxy}")
         if said != [want]:
             raise AssertionError(f"administrator={is_admin}: the notice is not the one for this account")
     if sp.mac_account_is_admin() is not True and sys.platform != "darwin":
@@ -12993,6 +12993,7 @@ def _v424_private_retry() -> None:
     for first in (sub.SubscriptionResult([], [], 0), sub.requests.ConnectionError("failed")):
         with (
             patch.object(storage, "load_settings", return_value={"minimal_metadata": True}),
+            patch.object(sub, "live_health_port", return_value=2082),
             patch.object(sub, "_probe_local_proxy", return_value=True),
             patch.object(sub, "import_subscription",
                          side_effect=[first, sub.SubscriptionResult([cfg], [], 1)]) as fetch,
