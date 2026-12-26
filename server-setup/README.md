@@ -1,7 +1,9 @@
 # KaproTUN file mirror — server setup
 
+Replace `mirror.example.org` in the examples with the hostname configured in the client.
+
 The client fetches its engine and its own updates from
-`https://kaprovpn.pro/files/`, falling back to upstream GitHub on any
+`https://mirror.example.org/files/`, falling back to upstream GitHub on any
 failure. This directory holds everything needed to run that mirror.
 
 **Why mirror at all?** The fallback is `github.com`, which is exactly what
@@ -13,7 +15,7 @@ quietly succeeds there.
 ```
 client (first launch / update)
   ├─ wants sing-box, WinTUN, or KaproTUN-Setup.exe
-  ├─ tries  https://kaprovpn.pro/files/<asset>     ← this server
+  ├─ tries  https://mirror.example.org/files/<asset>     ← this server
   └─ falls back to GitHub — unreachable for RU users
 ```
 
@@ -56,7 +58,7 @@ ssh root@<new-vps> 'bash /tmp/server-setup/bootstrap.sh'
 
 **Point DNS at the new box first.** The client has the mirror hostname
 compiled in (`KAPROTUN_MIRROR_BASE`), so the new server has to answer for
-`kaprovpn.pro` itself — a different hostname would strand every client
+`mirror.example.org` itself — a different hostname would strand every client
 already installed. bootstrap.sh checks this and refuses to run certbot if
 the A record still points elsewhere, because the HTTP-01 challenge would
 be answered by the old server.
@@ -80,10 +82,10 @@ The additive path instead:
 2. `tar czf` the nginx config first. There is no undo.
 3. Record what the existing sites return, so "did I break anything" is a
    comparison and not a feeling.
-4. Add ONE file to `sites-available` with only `server_name kaprovpn.pro
-   www.kaprovpn.pro` and the `/files/` location. No `default_server`.
+4. Add ONE file to `sites-available` with only `server_name mirror.example.org
+   www.mirror.example.org` and the `/files/` location. No `default_server`.
 5. `nginx -t`, reload, re-check the other sites, then
-   `certbot --nginx -d kaprovpn.pro -d www.kaprovpn.pro --redirect`.
+   `certbot --nginx -d mirror.example.org -d www.mirror.example.org --redirect`.
 6. Install the sync script and timer, run the first sync, and verify from
    somewhere else with `verify-mirror.sh`.
 
@@ -112,7 +114,7 @@ so it can gate a cron job or CI.
 ### If it reports a hostname mismatch
 
 The server is presenting a certificate issued for a different domain. That
-means nginx never matched a `server_name kaprovpn.pro` block and fell
+means nginx never matched a `server_name mirror.example.org` block and fell
 through to whatever `:443` block came first — typically another site on
 the same box.
 
@@ -122,13 +124,13 @@ Diagnose:
 sudo nginx -T | grep -n "server_name\|ssl_certificate\|listen 443"
 ```
 
-Look for: is there still a block with `server_name kaprovpn.pro;`? Is it
+Look for: is there still a block with `server_name mirror.example.org;`? Is it
 `include`d? Does its certificate exist on disk?
 
 Reissue or renew the certificate:
 
 ```bash
-sudo certbot --nginx -d kaprovpn.pro
+sudo certbot --nginx -d mirror.example.org
 sudo certbot certificates          # confirm expiry and the domains covered
 sudo nginx -t && sudo systemctl reload nginx
 ```
@@ -144,12 +146,12 @@ Re-run `./verify-mirror.sh` from outside the box to confirm.
 ## 1. nginx — serve `/files/` (manual path)
 
 Paste the `location /files/` block from `nginx.conf.example` into the
-existing `kaprovpn.pro` `:443` server block, and add the `default_server`
+existing `mirror.example.org` `:443` server block, and add the `default_server`
 block alongside it. Then:
 
 ```bash
-sudo mkdir -p /var/www/kaprovpn.pro/files
-sudo chown -R www-data:www-data /var/www/kaprovpn.pro/files
+sudo mkdir -p /var/www/mirror.example.org/files
+sudo chown -R www-data:www-data /var/www/mirror.example.org/files
 sudo nginx -t && sudo systemctl reload nginx
 ```
 

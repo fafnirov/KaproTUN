@@ -116,7 +116,7 @@ invisible downgrade.
 2. **`api.github.com/repos/fafnirov/KaproTUN/releases/latest`** — checked once,
    a couple of seconds after launch (and on demand from Settings), to detect new
    versions. There is no recurring poll.
-3. **`kaprovpn.pro/files`** — our mirror for the sing-box binary and the
+3. **Download mirror** for the sing-box binary and the
    WinTUN driver, with upstream fallback (github.com/SagerNet/sing-box,
    wintun.net). Downloaded once and cached. The Windows installer also takes
    `KaproTUN.exe` from there (since v4.1.3), with github.com as the fallback.
@@ -142,7 +142,7 @@ That's it. No other outbound calls exist in the codebase.
 
 ### What our mirror logs
 
-`kaprovpn.pro/files` runs nginx, which records IP + User-Agent + filename per
+The download mirror runs nginx, which records IP + User-Agent + filename per
 request. Retention is **7 days**, rotated automatically, never shipped off the
 VPS. We do not aggregate, correlate or share these logs.
 

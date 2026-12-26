@@ -177,7 +177,7 @@ Short version: **we don't collect anything.** No analytics, no telemetry, no
 remote logging. Configs are encrypted on disk on Windows. The runtime log keeps
 lifecycle events only and runs every line through a redactor that strips
 share-URLs and UUIDs; traffic contents are never written. The optional download
-mirror on `kaprovpn.pro/files` keeps nginx access logs for 7 days then deletes
+mirror keeps nginx access logs for 7 days then deletes
 them; the GitHub fallback is always available.
 
 Full details in [SECURITY.md](SECURITY.md), including the responsible-disclosure

@@ -1,20 +1,21 @@
+# Replace mirror.example.org with the configured mirror hostname.
 # Path-based KaproTUN binary mirror.
 #
-# The mirror is served from the existing kaprovpn.pro site under /files/.
+# The mirror is served from the existing mirror.example.org site under /files/.
 # No separate subdomain, no extra DNS record, no second certificate — it
-# rides the kaprovpn.pro vhost certbot already manages.
+# rides the mirror.example.org vhost certbot already manages.
 #
-# The client requests  https://kaprovpn.pro/files/<asset>  — see
+# The client requests  https://mirror.example.org/files/<asset>  — see
 # KAPROTUN_MIRROR_BASE in kapro_tun/core/sing_box_installer.py and
 # kapro_tun/gui/updater_dialog.py. sync-binaries.sh drops files into
-# /var/www/kaprovpn.pro/files (MIRROR_DIR); keep `alias` in sync with it.
+# /var/www/mirror.example.org/files (MIRROR_DIR); keep `alias` in sync with it.
 
 # ---------------------------------------------------------------------------
 # IMPORTANT: give :443 an explicit default server.
 #
 # Without one, nginx answers any unmatched request on :443 with whatever
 # server block happens to be first — including that block's certificate.
-# That is exactly how kaprovpn.pro ended up presenting a certificate for
+# That is exactly how mirror.example.org ended up presenting a certificate for
 # an unrelated site hosted on the same box: every client got a hostname
 # mismatch and silently fell back to GitHub. Fail closed instead.
 # ---------------------------------------------------------------------------
@@ -31,10 +32,10 @@ server {
     return 444;   # close the connection without a response
 }
 
-# --- inside the real kaprovpn.pro :443 server block ------------------------
+# --- inside the real mirror.example.org :443 server block ------------------------
 
 location /files/ {
-    alias /var/www/kaprovpn.pro/files/;    # must match MIRROR_DIR in sync-binaries.sh
+    alias /var/www/mirror.example.org/files/;    # must match MIRROR_DIR in sync-binaries.sh
     autoindex off;                          # don't expose a directory listing
 
     types {

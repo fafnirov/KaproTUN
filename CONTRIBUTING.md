@@ -25,7 +25,7 @@ python -m kapro_tun.main
 Подключение требует прав администратора/root: клиент работает только в
 режиме TUN и создаёт виртуальный сетевой адаптер. Движок **sing-box**
 (и на Windows драйвер WinTUN) докачивается сам при первом подключении —
-с зеркала `kaprovpn.pro/files`, фолбэк GitHub Releases. Версия sing-box
+с зеркала или из GitHub Releases. Версия sing-box
 запинена на линии 1.12.x: 1.13 ломает data-plane VLESS на Windows.
 
 ## Тесты
