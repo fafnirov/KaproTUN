@@ -199,27 +199,36 @@ jobs:
           if-no-files-found: error
 
       - name: Extract release notes from CHANGELOG.md
-        if: startsWith(github.ref, 'refs/tags/v') && matrix.os == 'ubuntu-latest'
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          # CHANGELOG.md has two `# ` sections — `# Android` (entries from
-          # the parallel Android codebase) and `# Desktop (...)` (entries
-          # from this workflow's builds). Take the top-most `## ` section
-          # INSIDE the Desktop block — otherwise our v1.10.x desktop tag
-          # would publish with the Android v0.1.0 description, which is
-          # exactly what bit us in v1.10.0 → v1.10.2.
-          awk '
-            /^# Desktop/    { in_desktop=1; next }
-            /^# /           { if (in_desktop) exit }
-            !in_desktop     { next }
-            /^## /          { if (found) exit; found=1; next }
-            /^---$/         { if (found) exit }
-            found           { print }
-          ' CHANGELOG.md > /tmp/release-body-top.md
+          # Every uploader can update the release body. Give all platforms
+          # the same notes, including on Windows checkouts with CRLF.
+          set -e
+          awk -v tag="$GITHUB_REF_NAME" '
+            { sub(/\r$/, "") }
+            /^# Desktop/ { desktop=1; next }
+            /^# /        { if (desktop) exit }
+            !desktop     { next }
+            /^## / {
+              if (found) exit
+              if ($2 == tag) {
+                found=1
+                print "## Что изменилось в " tag
+              }
+              next
+            }
+            /^---$/      { if (found) exit }
+            found        { print; if (NF) content=1 }
+            END          { if (!content) exit 1 }
+          ' CHANGELOG.md > release-body.md || {
+            echo "::error::Missing CHANGELOG.md entry for $GITHUB_REF_NAME"
+            exit 1
+          }
 
           # Append the static "how to download" table after the
           # per-release notes — same for every release.
-          cat >> /tmp/release-body-top.md <<'EOF'
+          cat >> release-body.md <<'EOF'
 
           ---
 
@@ -228,6 +237,7 @@ jobs:
           | OS | Файл | Что делать |
           |----|------|-----------|
           | Windows 10/11 (x64) | `KaproTUN-Setup.exe` | Запустить, пара кликов |
+          | Windows 10/11 (x64), без установки | `KaproTUN.exe` | Запустить напрямую |
           | macOS (Apple Silicon) | `KaproTUN-macOS-arm64.dmg` | Открыть DMG, перетащить в Applications |
           | macOS (Intel) | `KaproTUN-macOS-x64.dmg` | Открыть DMG, перетащить в Applications |
           | Linux (x64) | `KaproTUN-Linux-x64.AppImage` | `chmod +x` и запустить |
@@ -242,7 +252,7 @@ jobs:
           Или разреши вручную: «Системные настройки» → «Конфиденциальность и
           безопасность» → «Всё равно открыть».
 
-          Полный changelog: [CHANGELOG.md](../../blob/main/CHANGELOG.md)
+          [История версий](https://github.com/fafnirov/KaproTUN/blob/main/CHANGELOG.md)
 
           ---
 
@@ -250,18 +260,14 @@ jobs:
           EOF
 
           echo "=== Release body preview ==="
-          cat /tmp/release-body-top.md
+          cat release-body.md
 
       - name: Attach to GitHub Release (tag pushes)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
           files: ${{ matrix.payload_path }}
-          generate_release_notes: true
-          # Each matrix job runs this — but only ubuntu-latest extracted
-          # the body file. softprops accepts a body_path that doesn't
-          # exist (treats as empty) so windows/macos jobs just attach
-          # files without touching the body — ubuntu-latest set it once.
-          body_path: /tmp/release-body-top.md
+          generate_release_notes: false
+          body_path: release-body.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
